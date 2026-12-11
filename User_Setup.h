@@ -1,5 +1,3 @@
-//Данный файл User_Setup.h для IPS TFT дисплей 0,96 80160 ST7735S, SPI-модуль для Arduino
-
 #define ST7735_DRIVER      // Определяем драйвер ST7735
 
 #define TFT_WIDTH  80      // Ширина вашего дисплея
@@ -16,12 +14,13 @@
 
 
 // Пины MOSI и SCK для ESP32 обычно определяются автоматически,
-// но можно указать их явно:
+// Пины под экран TFT 
 #define TFT_CS   5
 #define TFT_DC   17
 #define TFT_RST  16
 #define TFT_MOSI 23
 #define TFT_SCLK 18
+#define TFT_MISO -1 
 #define SPI_FREQUENCY  20000000
 #define SPI_READ_FREQUENCY  20000000
 
@@ -30,3 +29,16 @@
 #define LOAD_FONT4
 #define LOAD_GFXFF
 #define SMOOTH_FONT
+
+//Пины под CC1101 радиомодуль
+#define CC1101_SCK  14
+#define CC1101_MISO 27
+#define CC1101_MOSI 13
+#define CC1101_CSN  15
+#define CC1101_GDO0 4
+#define CC1101_GDO2 2
+
+//Пины под EC11 энкодер 
+#define ENC_CLK 32
+#define ENC_DT  33
+#define ENC_SW  25
