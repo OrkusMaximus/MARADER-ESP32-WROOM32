@@ -67,7 +67,9 @@ const char* subValueLabels[8] = {nullptr};  // если != nullptr — пунк�
 // === Beacon settings ===
 char beaconSSID[33] = "MARADER-GUEST";
 int  beaconChannel = 6;
-int  beaconCount = 10;        // сколько точек спамить (0 = все до 20)
+int  beaconCount = 10;
+int  beaconInterval = 5;      // задержка между beacon'ами (мс)
+int  beaconPower = 85;        // TX power (dBm, 0-85)
 
 // === AP settings ===
 char apSSID[33] = "MARADER-AP";
@@ -153,6 +155,7 @@ void setup() {
   Serial.printf("Encoder: CLK=%d DT=%d SW=%d\n", ENC_CLK, ENC_DT, ENC_SW);
 
   WiFi.mode(WIFI_OFF);
+  randomSeed(esp_random());  // для рандомных BSSID
   drawMenu();
   Serial.println("Ready");
 }
@@ -269,8 +272,9 @@ void onSelect() {
       break;
     case SCR_BEACON_MENU:
       if (subSel == 0) startBeaconSpam();     // START
-      else if (subSel == 1) editBeaconSSID();
-      else if (subSel == 2) editBeaconCount();
+      else if (subSel == 1) editBeaconCount();
+      else if (subSel == 2) editBeaconInterval();
+      else if (subSel == 3) editBeaconPower();
       break;
     case SCR_AP_MENU:
       if (subSel == 0) startCreateAP();       // START
@@ -302,7 +306,7 @@ void showTodo() {
 }
 
 // ============================ SUBMENU FRAMEWORK ============================
-const char* BEACON_ITEMS[]  = {"START", "SSID:", "Count:"};
+const char* BEACON_ITEMS[]  = {"START", "Count:", "Interval (ms):", "Power:"};
 const char* AP_ITEMS[]      = {"START", "SSID:", "Password:", "IP:", "GenPass"};
 
 void enterSub(const char** items, int count) {
@@ -343,8 +347,9 @@ void drawSub() {
     // Строка + значение справа
     String line = String(out[idx]);
     if (curScreen == SCR_BEACON_MENU) {
-      if (idx == 1) line = String("SSID: ") + beaconSSID;
-      if (idx == 2) line = String("Count: ") + beaconCount;
+      if (idx == 1) line = String("Count: ") + beaconCount;
+      if (idx == 2) line = String("Interval: ") + beaconInterval + " ms";
+      if (idx == 3) line = String("Power: ") + beaconPower + " dBm";
     } else {
       if (idx == 1) line = String("SSID: ") + apSSID;
       if (idx == 2) line = String("Pass: ") + apPass;
@@ -376,7 +381,7 @@ void handleSubNav() {
 
 void openBeaconMenu() {
   curScreen = SCR_BEACON_MENU;
-  enterSub(BEACON_ITEMS, 3);
+  enterSub(BEACON_ITEMS, 4);
   drawSub();
 }
 
@@ -408,6 +413,30 @@ void editBeaconSSID() {
   Serial.printf("Beacon SSID: %s\n", beaconSSID);
   drawSub();
 }
+
+// === Интервал между beacon'ами ===
+void editBeaconInterval() {
+  // Цикл: 1, 5, 10, 50, 100 мс
+  int options[] = {1, 5, 10, 50, 100};
+  static int optIdx = 1;  // по умолчанию 5 мс
+  optIdx = (optIdx + 1) % 5;
+  beaconInterval = options[optIdx];
+  Serial.printf("Beacon interval: %d ms\n", beaconInterval);
+  drawSub();
+}
+
+// === TX Power ===
+void editBeaconPower() {
+  // Цикл: 20, 40, 60, 85 dBm (макс для ESP32)
+  int options[] = {20, 40, 60, 85};
+  static int optIdx = 3;  // по умолчанию 85 (макс)
+  optIdx = (optIdx + 1) % 4;
+  beaconPower = options[optIdx];
+  esp_wifi_set_max_tx_power(beaconPower * 4);  // драйвер хочет в 0.25 dBm units
+  Serial.printf("Beacon power: %d dBm\n", beaconPower);
+  drawSub();
+}
+
 void editApSSID() {
   const char* presets[] = {"MARADER-AP", "MyNetwork", "Lab-Test"};
   static int pIdx = 0;
@@ -526,22 +555,49 @@ void startBeaconSpam() {
   }
   targets = uniqueCount;  // обновляем количество реальных точек
   
-  // Спамим на каждом канале 1-13
-  for (int ch = 1; ch <= 13; ch++) {
-    esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-    delay(10);
+  // Устанавливаем TX power
+  esp_wifi_set_max_tx_power(beaconPower * 4);
+  
+  // Спамим ЦИКЛИЧЕСКИ на каждом канале 1-13 (пока не нажмём BACK)
+  unsigned long spamStart = millis();
+  bool running = true;
+  
+  while (running) {
+    for (int ch = 1; ch <= 13 && running; ch++) {
+      esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+      delay(5);
+      
+      for (int i = 0; i < targets && running; i++) {
+        char ssid[33];
+        ssidList[i].toCharArray(ssid, 33);
+        if (sendBeacon(ssid, ch)) sent++;
+        delay(beaconInterval);
+      }
+    }
     
-    for (int i = 0; i < targets; i++) {
-      char ssid[33];
-      ssidList[i].toCharArray(ssid, 33);
-      if (sendBeacon(ssid, ch)) sent++;
-      delay(3);
+    // Проверяем, не нажал ли BACK (через флаг)
+    if (millis() - spamStart > 30000) break;  // максимум 30 секунд
+    
+    // Обновляем экран
+    if (millis() % 500 < 100) {  // раз в полсекунды
+      spr.setTextColor(TFT_GREEN, TFT_BLACK);
+      char prog[32];
+      sprintf(prog, "Sent: %d (%lds)", sent, (millis() - spamStart) / 1000);
+      spr.drawString(prog, 4, 56, 1);
+      spr.pushSprite(0, 0);
+    }
+    
+    // Проверяем кнопку BACK
+    bool btnNow = digitalRead(ENC_SW);
+    if (btnNow == LOW && millis() - btnDownAt > 700) {
+      running = false;
+      break;
     }
   }
 
   spr.setTextColor(TFT_GREEN, TFT_BLACK);
   char done[32];
-  sprintf(done, "Sent: %d/%d", sent, targets);
+  sprintf(done, "Done: %d sent", sent);
   spr.drawString(done, 4, 56, 1);
   spr.pushSprite(0, 0);
   Serial.printf("Beacon done: %d/%d\n", sent, targets);
@@ -553,36 +609,73 @@ bool sendBeacon(const char* ssid, uint8_t channel) {
   uint8_t frame[256] = {0};
   int idx = 0;
 
-  // --- MAC header (24 bytes) ---
-  frame[idx++] = 0x80;              // Frame Control: Beacon
-  frame[idx++] = 0x00;              // Flags
-  frame[idx++] = 0x00; frame[idx++] = 0x00; // Duration
-  uint8_t bssid[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01}; // locally administered
-  memcpy(&frame[idx], bssid, 6); idx += 6;   // Addr1 (BSSID/dest broadcast)
-  memcpy(&frame[idx], bssid, 6); idx += 6;   // Addr2 (source)
-  memcpy(&frame[idx], bssid, 6); idx += 6;   // Addr3
-  frame[idx++] = 0x00; frame[idx++] = 0x00; // Seq ctrl
-
-  // --- Beacon body ---
-  frame[idx++] = 0xFF; frame[idx++] = 0xE0; // Timestamp (упрощённо)
+  // === MAC header (24 bytes) ===
+  // Frame Control: Type=0 (Management), Subtype=8 (Beacon), Flags=0
+  frame[idx++] = 0x80;  // Protocol version + Type
+  frame[idx++] = 0x00;  // Flags
+  
+  // Duration: 0x0000 (для beacon в infrastructure mode)
   frame[idx++] = 0x00; frame[idx++] = 0x00;
+  
+  // Addr1 (Destination): BROADCAST ff:ff:ff:ff:ff:ff
+  uint8_t broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  memcpy(&frame[idx], broadcast, 6); idx += 6;
+  
+  // Addr2 (BSSID / Source): рандомный локальный адрес
+  uint8_t bssid[6];
+  bssid[0] = 0x02;  // locally administered, unicast
+  bssid[1] = random(256);
+  bssid[2] = random(256);
+  bssid[3] = random(256);
+  bssid[4] = random(256);
+  bssid[5] = random(256);
+  memcpy(&frame[idx], bssid, 6); idx += 6;
+  
+  // Addr3 (BSSID): тот же что Addr2
+  memcpy(&frame[idx], bssid, 6); idx += 6;
+  
+  // Sequence Control: fragment=0, sequence=0 (driver перезапишет если en_sys_seq=true)
   frame[idx++] = 0x00; frame[idx++] = 0x00;
-  frame[idx++] = 0x10; frame[idx++] = 0x00; // Beacon interval
-  frame[idx++] = 0x01; frame[idx++] = 0x04; // Capability: ESS, short preamble
 
-  // SSID IE
+  // === Beacon body (fixed part, 12 bytes) ===
+  // Timestamp (8 bytes): текущее время (или 0)
+  uint32_t ts = micros();
+  frame[idx++] = ts & 0xFF;
+  frame[idx++] = (ts >> 8) & 0xFF;
+  frame[idx++] = (ts >> 16) & 0xFF;
+  frame[idx++] = (ts >> 24) & 0xFF;
+  frame[idx++] = 0x00; frame[idx++] = 0x00; frame[idx++] = 0x00; frame[idx++] = 0x00;
+  
+  // Beacon Interval: 0x0064 (100 TU = ~102.4 ms)
+  frame[idx++] = 0x64; frame[idx++] = 0x00;
+  
+  // Capability Information: ESS + Short Preamble
+  // bit 0: ESS=1, bit 1: Short Preamble=1 -> 0x0011 (little endian: 0x11 0x00)
+  frame[idx++] = 0x11; frame[idx++] = 0x00;
+
+  // === Information Elements ===
+  
+  // SSID Parameter Set (IE id=0)
   int ssidLen = strlen(ssid);
   if (ssidLen > 32) ssidLen = 32;
-  frame[idx++] = 0x00;              // IE id: SSID
+  frame[idx++] = 0x00;  // IE id: SSID
   frame[idx++] = ssidLen;
   memcpy(&frame[idx], ssid, ssidLen); idx += ssidLen;
 
-  // DS Parameter set IE (канал)
+  // DS Parameter Set (IE id=3): текущий канал
   frame[idx++] = 0x03;
   frame[idx++] = 0x01;
   frame[idx++] = channel;
 
-  return esp_wifi_80211_tx(WIFI_IF_STA, frame, idx, false) == ESP_OK;
+  // === Отправка ===
+  // en_sys_seq=true: драйвер сам проставит sequence number (требование после WiFi start)
+  esp_err_t err = esp_wifi_80211_tx(WIFI_IF_STA, frame, idx, true);
+  
+  if (err != ESP_OK) {
+    Serial.printf("Beacon TX failed: %d (SSID=%s ch=%d)\n", err, ssid, channel);
+  }
+  
+  return err == ESP_OK;
 }
 
 // ============================ CREATE AP ============================
