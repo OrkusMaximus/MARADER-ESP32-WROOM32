@@ -72,9 +72,55 @@ int  beaconCount = 10;        // сколько точек спамить (0 = �
 // === AP settings ===
 char apSSID[33] = "MARADER-AP";
 char apPass[64] = "marader12345";   // WPA2, минимум 8 символов
-int  apChannel = 1;
+// 1 удалён, WiFi сам выбирает
 bool apRunning = false;
 
+
+// === Random SSID generator: бытовой словарь ===
+const char* SSID_PREFIX[] = {
+  "HOME", "WiFi", "Network", "Internet", "Connect", "Link", "Net", "Access",
+  "Guest", "Office", "Lab", "Studio", "Cafe", "Shop", "Hotel", "Apartment"
+};
+const char* SSID_SUFFIX[] = {
+  "5G", "2.4G", "Main", "Backup", "Extended", "Primary", "Secondary",
+  "Network", "Router", "AP", "Hotspot", "Point", "Station", "Hub"
+};
+const char* SSID_TECH[] = {
+  "ASUS", "TP-Link", "D-Link", "Linksys", "Netgear", "ZTE", "Huawei",
+  "Tenda", "Xiaomi", "Keenetic", "Edimax", "Belkin", "Buffalo"
+};
+
+String generateRandomSSID() {
+  randomSeed(esp_random());  // hardware RNG
+  int type = random(3);
+  String ssid;
+  
+  if (type == 0) {
+    // PREFIX + SUFFIX
+    ssid = String(SSID_PREFIX[random(16)]) + SSID_SUFFIX[random(14)];
+  } else if (type == 1) {
+    // TECH + number
+    ssid = String(SSID_TECH[random(13)]) + "-" + String(random(100, 999));
+  } else {
+    // PREFIX + tech + number
+    ssid = String(SSID_PREFIX[random(16)]) + SSID_TECH[random(13)] + String(random(10, 99));
+  }
+  
+  return ssid;
+}
+
+String generateRandomPassword(int len) {
+  const char charset[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
+  String pass;
+  randomSeed(esp_random() + micros());
+  for (int i = 0; i < len; i++) {
+    pass += charset[random(sizeof(charset) - 1)];
+  }
+  return pass;
+}
+
+int wifiScrollOffset = 0;
+int wifiSelected = 0;
 // === WiFi scan state ===
 char apSSIDBuf[20][33];
 int  apRSSI[20];
@@ -133,11 +179,14 @@ void loop() {
   // --- Dispatch ---
   switch (curScreen) {
     case SCR_MENU:        handleMenuNav(); break;
-    case SCR_WIFI_SCAN:   handleWifiScan(); break;
+    case SCR_WIFI_SCAN:   
+      if (scanInProgress) handleWifiScan();
+      else handleWifiNav();  // навигация по результатам
+      break;
     case SCR_BEACON_MENU:
     case SCR_AP_MENU:     handleSubNav(); break;
     case SCR_BEACON_RUN:
-    case SCR_AP_RUN:      break;   // фоновые процессы, UI статичен
+    case SCR_AP_RUN:      break;
   }
   delay(10);
 }
@@ -227,6 +276,8 @@ void onSelect() {
       if (subSel == 0) startCreateAP();       // START
       else if (subSel == 1) editApSSID();
       else if (subSel == 2) editApPass();
+      else if (subSel == 3) showApIP();       // показать IP
+      else if (subSel == 4) genApPassword();  // сгенерировать пароль
       break;
     default: break;
   }
@@ -252,7 +303,7 @@ void showTodo() {
 
 // ============================ SUBMENU FRAMEWORK ============================
 const char* BEACON_ITEMS[]  = {"START", "SSID:", "Count:"};
-const char* AP_ITEMS[]      = {"START", "SSID:", "Password:"};
+const char* AP_ITEMS[]      = {"START", "SSID:", "Password:", "IP:", "GenPass"};
 
 void enterSub(const char** items, int count) {
   subItems = items;
@@ -297,6 +348,8 @@ void drawSub() {
     } else {
       if (idx == 1) line = String("SSID: ") + apSSID;
       if (idx == 2) line = String("Pass: ") + apPass;
+      if (idx == 3) line = "IP: (show)";
+      if (idx == 4) line = "GenPass (random)";
     }
     // Обрезаем по ширине 150px
     char buf[40];
@@ -329,7 +382,7 @@ void openBeaconMenu() {
 
 void openApMenu() {
   curScreen = SCR_AP_MENU;
-  enterSub(AP_ITEMS, 3);
+  enterSub(AP_ITEMS, 5);
   drawSub();
 }
 
@@ -371,11 +424,51 @@ void editApPass() {
   Serial.printf("AP Pass: %s\n", apPass);
   drawSub();
 }
-void editApChannel() {
-  apChannel = (apChannel % 13) + 1;
-  Serial.printf("AP channel: %d\n", apChannel);
+
+// === Показать IP ESP32 ===
+void showApIP() {
+  Serial.println("Showing AP IP...");
+  spr.fillSprite(TFT_BLACK);
+  spr.setTextColor(TFT_CYAN, TFT_BLACK);
+  spr.drawString("AP Info", 2, 2, 1);
+  spr.setTextColor(TFT_WHITE, TFT_BLACK);
+  
+  if (apRunning) {
+    spr.drawString("Status: RUNNING", 4, 20, 1);
+    spr.drawString("SSID: ", 4, 32, 1);
+    spr.drawString(apSSID, 40, 32, 1);
+    spr.drawString("IP: ", 4, 44, 1);
+    spr.drawString(WiFi.softAPIP().toString().c_str(), 24, 44, 1);
+  } else {
+    spr.drawString("Status: STOPPED", 4, 20, 1);
+    spr.drawString("Start AP first", 4, 35, 1);
+  }
+  
+  spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  spr.drawString("BACK", 130, 72, 1);
+  spr.pushSprite(0, 0);
+  delay(500);
+  drawSub();  // возврат в меню
+}
+
+// === Сгенерировать случайный пароль (10 символов) ===
+void genApPassword() {
+  String newPass = generateRandomPassword(10);
+  newPass.toCharArray(apPass, sizeof(apPass));
+  Serial.printf("Generated password: %s\n", apPass);
+  
+  spr.fillSprite(TFT_BLACK);
+  spr.setTextColor(TFT_CYAN, TFT_BLACK);
+  spr.drawString("Password Generated", 2, 2, 1);
+  spr.setTextColor(TFT_GREEN, TFT_BLACK);
+  spr.drawString(newPass.c_str(), 4, 30, 2);
+  spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  spr.drawString("OK=save BACK", 4, 72, 1);
+  spr.pushSprite(0, 0);
+  delay(1500);
   drawSub();
 }
+
 
 // ============================ BEACON SPAM ============================
 // Реальная реализация: сырой 802.11 beacon кадр через esp_wifi_80211_tx.
@@ -386,6 +479,8 @@ void editApChannel() {
 void startBeaconSpam() {
   Serial.println("Beacon spam: building frames");
   curScreen = SCR_BEACON_RUN;
+  wifiSelected = 0;
+  wifiScrollOffset = 0;
 
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
@@ -407,6 +502,30 @@ void startBeaconSpam() {
   int targets = (beaconCount > 0) ? beaconCount : 20;
   int sent = 0;
   
+  // Генерируем УНИКАЛЬНЫЕ случайные SSID из словаря (без дубликатов)
+  String ssidList[20];
+  int uniqueCount = 0;
+  for (int i = 0; i < targets && i < 20; i++) {
+    String newSSID;
+    int attempts = 0;
+    // Пробуем сгенерировать уникальное имя (до 10 попыток)
+    do {
+      newSSID = generateRandomSSID();
+      attempts++;
+      // Проверяем на дубликаты
+      bool dup = false;
+      for (int j = 0; j < uniqueCount; j++) {
+        if (ssidList[j] == newSSID) { dup = true; break; }
+      }
+      if (!dup) break;
+    } while (attempts < 10);
+    
+    ssidList[uniqueCount] = newSSID;
+    uniqueCount++;
+    Serial.printf("Generated SSID[%d]: %s\n", uniqueCount - 1, newSSID.c_str());
+  }
+  targets = uniqueCount;  // обновляем количество реальных точек
+  
   // Спамим на каждом канале 1-13
   for (int ch = 1; ch <= 13; ch++) {
     esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
@@ -414,12 +533,7 @@ void startBeaconSpam() {
     
     for (int i = 0; i < targets; i++) {
       char ssid[33];
-      if (targets == 1) {
-        strncpy(ssid, beaconSSID, 33);
-      } else {
-        sprintf(ssid, "%s#%02d", beaconSSID, i);
-      }
-      ssid[32] = 0;
+      ssidList[i].toCharArray(ssid, 33);
       if (sendBeacon(ssid, ch)) sent++;
       delay(3);
     }
@@ -502,7 +616,7 @@ void startCreateAP() {
   spr.pushSprite(0, 0);
 
   apRunning = ok;
-  Serial.printf("AP %s: %s ch=%d IP=%s\n", ok ? "up" : "fail", apSSID, apChannel,
+  Serial.printf("AP %s: %s ch=%d IP=%s\n", ok ? "up" : "fail", apSSID, 1,
                 ok ? WiFi.softAPIP().toString().c_str() : "-");
 }
 
@@ -517,6 +631,9 @@ void startWifiScan() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   delay(100);
+  wifiSelected = 0; wifiScrollOffset = 0;
+  wifiSelected = 0;
+  wifiScrollOffset = 0;
   WiFi.scanNetworks(true, true);
   Serial.println("Scan started");
 
@@ -558,8 +675,8 @@ void handleWifiScan() {
   drawWifiResults();
 }
 
+
 void drawWifiResults() {
-  // С прокруткой: показываем все apCount с индикатором
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString("WiFi Networks", 2, 2, 1);
@@ -567,32 +684,62 @@ void drawWifiResults() {
   if (apCount == 0) { showNoNetworks(); return; }
 
   const int TOP = 14, STEP = 9, VISIBLE = 6;
-  // Простая прокрутка: показываем первые 6 + счётчик (навигация по списку — v1.4)
-  int show = min(apCount, VISIBLE);
-  for (int i = 0; i < show; i++) {
-    int y = TOP + i * STEP;
-    char ssid[16];
-    strncpy(ssid, apSSIDBuf[i], 11);
-    ssid[11] = 0;
+  
+  // Прокрутка: если выбранная сеть perto к концу, сдвигаем
+  if (wifiSelected >= VISIBLE) {
+    wifiScrollOffset = wifiSelected - VISIBLE + 1;
+  } else {
+    wifiScrollOffset = 0;
+  }
 
-    spr.setTextColor(TFT_WHITE, TFT_BLACK);
+  for (int i = 0; i < VISIBLE; i++) {
+    int idx = wifiScrollOffset + i;
+    if (idx >= apCount) break;
+    int y = TOP + i * STEP;
+    
+    if (idx == wifiSelected) {
+      spr.fillRect(0, y - 1, 160, 10, TFT_WHITE);
+      spr.setTextColor(TFT_BLACK, TFT_WHITE);
+    } else {
+      spr.setTextColor(TFT_WHITE, TFT_BLACK);
+    }
+
+    char ssid[16];
+    strncpy(ssid, apSSIDBuf[idx], 11);
+    ssid[11] = 0;
     spr.drawString(ssid, 4, y, 1);
 
     char rssiStr[8];
-    sprintf(rssiStr, "%d", apRSSI[i]);
-    spr.setTextColor(TFT_YELLOW, TFT_BLACK);
+    sprintf(rssiStr, "%d", apRSSI[idx]);
+    if (idx == wifiSelected) {
+      spr.setTextColor(TFT_BLACK, TFT_WHITE);
+    } else {
+      spr.setTextColor(TFT_YELLOW, TFT_BLACK);
+    }
     spr.drawString(rssiStr, 156 - spr.textWidth(rssiStr, 1), y, 1);
   }
 
+  // Индикатор прокрутки
   if (apCount > VISIBLE) {
     spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    char more[16];
-    sprintf(more, "+%d more", apCount - VISIBLE);
-    spr.drawString(more, 4, 70, 1);
+    char info[12];
+    sprintf(info, "%d/%d", wifiSelected + 1, apCount);
+    spr.drawString(info, 128, 2, 1);
   }
+  
   spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  spr.drawString("BACK", 130, 72, 1);
+  spr.drawString("ENC=scroll BACK", 4, 72, 1);
   spr.pushSprite(0, 0);
+}
+
+void handleWifiNav() {
+  static int lastStep = 0;
+  if (encStep != lastStep) {
+    int delta = encStep - lastStep;
+    lastStep = encStep;
+    wifiSelected = constrain(wifiSelected + delta, 0, apCount - 1);
+    drawWifiResults();
+  }
 }
 
 void showNoNetworks() {
