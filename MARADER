@@ -294,11 +294,22 @@ void drawMenu() {
   drawList("MARADER", MENU, MENU_COUNT, menuIdx, hint, calcScroll(menuIdx, MENU_COUNT));
 }
 
+// Сброс состояния энкодера при смене экрана (иначе lastStep в обработчиках
+// "догоняет" старое значение и выбор сдвигается при возврате)
+static int lastMenuStep = 0;
+static int lastWifiStep = 0;
+static int lastStationStep = 0;
+
+void resetEncoderState() {
+  lastMenuStep = encStep;
+  lastWifiStep = encStep;
+  lastStationStep = encStep;
+}
+
 void handleMenuNav() {
-  static int lastStep = 0;
-  if (encStep != lastStep) {
-    int delta = encStep - lastStep;
-    lastStep = encStep;
+  if (encStep != lastMenuStep) {
+    int delta = encStep - lastMenuStep;
+    lastMenuStep = encStep;
     menuIdx = constrain(menuIdx + delta, 0, MENU_COUNT - 1);
     drawMenu();
   }
@@ -355,6 +366,9 @@ void onBack() {
   if (scanInProgress) { WiFi.scanDelete(); scanInProgress = false; }
   if (apRunning) { WiFi.softAPdisconnect(true); apRunning = false; Serial.println("AP stopped"); }
   if (deauthRunning) { stopDeauth(); }
+
+  // Сброс состояния энкодера при смене экрана
+  resetEncoderState();
 
   // Deauth-потоки: BACK из SCR_DEAUTH_RUN → SCR_DEAUTH_STATIONS → SCR_DEAUTH_SCAN → SCR_MENU
   if (curScreen == SCR_DEAUTH_RUN) {
@@ -808,6 +822,7 @@ void startCreateAP() {
 
 // --- Promiscuous sniffing: собираем Adjacency/Data кадры от станций ---
 // MAC-адреса из Addr2 (source) кадров, приходящих на канал целевой AP.
+// Фильтр: принимаем только кадры, где BSSID (Addr3 или Addr1 в mgmt) = целевая точка.
 // Формат wifi_promiscuous_pkt_t: rx_ctrl (36 байт) + payload[0].
 static void snifferCb(void* buf, wifi_promiscuous_pkt_type_t type) {
   if (type != WIFI_PKT_DATA && type != WIFI_PKT_MGMT) return;
@@ -819,19 +834,32 @@ static void snifferCb(void* buf, wifi_promiscuous_pkt_type_t type) {
   uint8_t ftype = fc0 & 0x0C;            // биты 2-3: 0=mgmt, 0x08=ctrl, 0x0C=data
   uint8_t subtype = (fc0 >> 4) & 0x0F;
   uint8_t fromDs  = (fc0 >> 2) & 0x01;   // бит FromDS
+  uint8_t toDs    = (fc0 >> 1) & 0x01;   // бит ToDS
 
-  // Data-кадры (type=0x0C): интересуют кадры ОТ станции (FromDS=0)
+  // Data-кадры (type=0x0C): интересуют кадры ОТ станции (FromDS=0, ToDS=1 → Addr2=station, Addr3=BSSID)
   bool isData = (ftype == 0x0C);
-  // Association Request/Response (subtype 0/1) и Probe Request (4) — mgmt
-  bool isMgmt = (ftype == 0x00) && (subtype == 0 || subtype == 1 || subtype == 4);
-  if (!isData && !isMgmt) return;
-  // Data от станции: FromDS=0 → Addr2 = source MAC станции
-  if (isData && fromDs) return;
+  // Association Request (subtype 0): Addr1=BSSID(AP), Addr2=station, Addr3=station
+  bool isAssocReq = (ftype == 0x00) && (subtype == 0);
+  // Probe Request (subtype 4): Addr1=broadcast, Addr2=station, Addr3=broadcast — BSSID не указан, пропускаем
+  // (Probe Request не привязан к конкретной AP, давал бы ложные срабатывания)
+  if (!isData && !isAssocReq) return;
 
-  // Addr2 = source MAC (у Data-кадра от станции — это её MAC)
-  uint8_t* addr2 = &frame[10];
+  uint8_t* addr2 = &frame[10];  // Addr2 = source MAC станции
   // Пропускаем broadcast/multicast
   if (addr2[0] & 0x01) return;
+
+  // ФИЛЬТР ПО BSSID: проверяем, что кадр относится к целевой точке
+  // Для Data-кадра от станции (FromDS=0, ToDS=1): Addr3 = BSSID AP
+  // Для Assoc Request: Addr1 = BSSID AP
+  uint8_t* bssid = NULL;
+  if (isData && !fromDs && toDs) {
+    bssid = &frame[16];  // Addr3
+  } else if (isAssocReq) {
+    bssid = &frame[4];   // Addr1
+  }
+  if (bssid && memcmp(bssid, deauthTargetBssid, 6) != 0) {
+    return;  // кадр от другой точки — пропускаем
+  }
 
   // Дедупликация: добавляем, если ещё нет
   for (int i = 0; i < deauthStationCount; i++) {
@@ -1006,10 +1034,9 @@ void tickDeauth() {
 // (deauthSelectedStation, deauthStationScroll, deauthTargetNetIdx объявлены в globals)
 
 void handleStationNav() {
-  static int lastStep = 0;
-  if (encStep != lastStep) {
-    int delta = encStep - lastStep;
-    lastStep = encStep;
+  if (encStep != lastStationStep) {
+    int delta = encStep - lastStationStep;
+    lastStationStep = encStep;
     deauthSelectedStation = constrain(deauthSelectedStation + delta, 0, deauthStationCount - 1);
     drawStationList();
   }
@@ -1243,10 +1270,9 @@ void drawWifiResults() {
 }
 
 void handleWifiNav() {
-  static int lastStep = 0;
-  if (encStep != lastStep) {
-    int delta = encStep - lastStep;
-    lastStep = encStep;
+  if (encStep != lastWifiStep) {
+    int delta = encStep - lastWifiStep;
+    lastWifiStep = encStep;
     wifiSelected = constrain(wifiSelected + delta, 0, apCount - 1);
     drawWifiResults();
   }
