@@ -87,6 +87,7 @@ struct Station {
   uint8_t mac[6];
   bool valid;
   char lastSeen[20];   // строка "SSID" для лога
+  char name[16];       // имя устройства (по OUI)
 };
 Station deauthStations[DEAUTH_MAX_STATIONS];
 int deauthStationCount = 0;
