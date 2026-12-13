@@ -315,8 +315,8 @@ void loop() {
     else if (cmd == "blepair") {
       startBLESpam(6);
     }
-    // blesc — BLE scan
-    else if (cmd == "blescan") {
+    // blesc / blescan — BLE scan
+    else if (cmd == "blescan" || cmd == "blesc") {
       startBLEScan();
     }
     // status — показать текущее состояние
@@ -328,7 +328,7 @@ void loop() {
       Serial.printf("apCount=%d stationCount=%d\n", apCount, deauthStationCount);
     }
     else {
-      Serial.println("[CLI] unknown cmd. Available: dscan, dstat <idx>, deauth <idx>, stop, blepair, blesc, status");
+      Serial.println("[CLI] unknown cmd. Available: dscan, dstat <idx>, deauth <idx>, stop, blepair, blesc/blescan, status");
     }
   }
   #endif
