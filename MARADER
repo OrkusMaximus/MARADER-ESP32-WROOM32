@@ -131,7 +131,7 @@ int bleSelectedDevice = 0;
 int bleDeviceScroll = 0;
 
 // BLE Scan settings
-int bleScanDuration = 5;     // секунд (5/10/30)
+int bleScanDuration = 10;    // секунд (5/10/30)
 bool bleScanActive = false;
 
 // BLE Spam settings
@@ -384,11 +384,11 @@ void handleBLESpamMenuNav() {
   if (encStep != lastStep) {
     int delta = encStep - lastStep;
     lastStep = encStep;
-    bleSpamType = constrain(bleSpamType + delta, 0, 4);
+    bleSpamType = constrain(bleSpamType + delta, 0, 5);
     
-    static const char* spamItems[] = {"Apple", "Samsung", "Google", "Flipper", "All"};
+    static const char* spamItems[] = {"Apple", "Samsung", "Google", "Flipper", "BT Names", "All"};
     static const char* hint = "OK=start  BACK";
-    drawList("BLE Spam Type", spamItems, 5, bleSpamType, hint, 0);
+    drawList("BLE Spam Type", spamItems, 6, bleSpamType, hint, 0);
   }
 }
 
@@ -593,9 +593,21 @@ void openBeaconMenu() {
 // BLE инициализация
 void startBLE() {
   if (bleInitialized) return;
-  NimBLEDevice::init("");
-  bleInitialized = true;
-  Serial.println("BLE initialized");
+  
+  // Останавливаем WiFi перед инициализацией BLE
+  WiFi.mode(WIFI_OFF);
+  delay(100);
+  
+  Serial.println("Initializing BLE...");
+  bool initResult = NimBLEDevice::init("");
+  Serial.printf("NimBLEDevice::init() returned: %d\n", initResult);
+  
+  if (initResult) {
+    bleInitialized = true;
+    Serial.println("BLE initialized successfully");
+  } else {
+    Serial.println("BLE initialization FAILED");
+  }
 }
 
 void stopBLE() {
@@ -670,7 +682,8 @@ void startBLEScan() {
   drawBLEList();
   
   Serial.printf("BLE scan started (%d sec)\n", bleScanDuration);
-  pBLEScan->start(bleScanDuration, false);
+  // NimBLE 2.x: длительность в МИЛИСЕКУНДАХ (в 1.x были секунды)
+  pBLEScan->start((uint32_t)bleScanDuration * 1000, false);
 }
 
 void drawBLEList() {
@@ -834,33 +847,77 @@ NimBLEAdvertisementData getBLEPayload(int type) {
       break;
     }
     
-    case 3: { // Flipper Zero (31 байт) — упрощённая версия
-      raw[i++] = 0x02;
-      raw[i++] = 0x01;
-      raw[i++] = 0x06;
-      raw[i++] = 0x03;
-      raw[i++] = 0x03;
-      raw[i++] = 0x9D;
-      raw[i++] = 0x16;  // Flipper UUID
-      raw[i++] = 0x07;
-      raw[i++] = 0x16;
-      raw[i++] = 0x9D;
-      raw[i++] = 0x16;
-      raw[i++] = 0x11;
-      raw[i++] = 0x77;
-      raw[i++] = 0x4F;
-      raw[i++] = 0x4B;
-      // Остальное — случайные данные
-      for (int j = i; j < 31; j++) {
-        raw[j] = random(256);
-      }
-      i = 31;
+    case 3: { // Flipper Zero (31 байт) — точная копия эталона Marauder
+      char Name[6];
+      const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      for (int j = 0; j < 5; j++) Name[j] = letters[random(26)];
+      Name[5] = 0;
+      raw[i++] = 0x02;  // Flags length
+      raw[i++] = 0x01;  // Flags type
+      raw[i++] = 0x06;  // Flags value
+      raw[i++] = 0x06;  // Name length (5 + type)
+      raw[i++] = 0x09;  // Complete Local Name type
+      memcpy(&raw[i], Name, 5);
+      i += 5;
+      raw[i++] = 0x03;  // Incomplete List of 16-bit Service UUIDs length
+      raw[i++] = 0x02;  // type
+      raw[i++] = 0x80 + (random(3) + 1);  // Service UUID
+      raw[i++] = 0x30;
+      raw[i++] = 0x02;  // TX Power level length
+      raw[i++] = 0x0A;  // TX Power level type
+      raw[i++] = 0x00;  // TX Power level value
+      raw[i++] = 0x05;  // Manufacturer Specific length
+      raw[i++] = 0xFF;  // type
+      raw[i++] = 0xBA;  // LSB of Manufacturer ID (Flipper Zero: 0x0FBA)
+      raw[i++] = 0x0F;  // MSB
+      raw[i++] = 0x4C;
+      raw[i++] = 0x75;
+      raw[i++] = 0x67;
+      raw[i++] = 0x26;
+      raw[i++] = 0xE1;
+      raw[i++] = 0x80;
       advData.addData(raw, i);
       break;
     }
     
-    case 4: { // All — случайный тип
-      getBLEPayload(random(4)).addData(raw, 0); // рекурсия не сработает, используем случайный
+    case 4: { // BT Names — виден в системном списке Bluetooth на любом Android
+      // Flags + Complete Local Name + TX Power (правдоподобное устройство)
+      const char* names[] = {"Mi True Wireless", "Redmi Buds 4", "Mi Band 7",
+                             "Xiaomi Smart Band", "POCO Phone", "Redmi Note 12",
+                             "Mi Tablet 11", "Xiaomi Router", "Mi Smart Watch",
+                             "Redmi Pad SE", "Mi Speaker", "Xiaxi Vacuum"};
+      int nameCount = sizeof(names) / sizeof(names[0]);
+      const char* name = names[random(nameCount)];
+      int nameLen = strlen(name);
+      
+      // AD Structure 1: Flags (LE General Discoverable + BR/EDR Not Supported)
+      raw[i++] = 0x02;
+      raw[i++] = 0x01;
+      raw[i++] = 0x06;
+      // AD Structure 2: Complete Local Name (type 0x09)
+      raw[i++] = (uint8_t)(nameLen + 1);
+      raw[i++] = 0x09;
+      memcpy(&raw[i], name, nameLen);
+      i += nameLen;
+      // AD Structure 3: TX Power Level (type 0x0A)
+      raw[i++] = 0x02;
+      raw[i++] = 0x0A;
+      raw[i++] = (uint8_t)(random(20) - 10);  // -10..+10 dBm
+      advData.addData(raw, i);
+      break;
+    }
+    
+    case 5: { // All — случайный тип (0..4)
+      int t = random(5);
+      NimBLEAdvertisementData sub = getBLEPayload(t);
+      // toString() возвращает hex строку, декодируем обратно
+      std::string hexStr = sub.toString();
+      i = 0;
+      for (size_t j = 0; j < hexStr.length(); j += 3) {
+        if (j + 2 >= hexStr.length()) break;
+        raw[i++] = (uint8_t)strtol(hexStr.substr(j, 2).c_str(), nullptr, 16);
+      }
+      advData.addData(raw, i);
       break;
     }
   }
@@ -871,6 +928,19 @@ NimBLEAdvertisementData getBLEPayload(int type) {
 void startBLESpam(int type) {
   bleSpamType = type;
   startBLE();
+  
+  // Генерируем случайный MAC и устанавливаем его (как в Marauder)
+  uint8_t mac[6];
+  for (int i = 0; i < 6; i++) {
+    mac[i] = random(256);
+  }
+  // Устанавливаем старший бит для random static address (требование BLE спецификации)
+  mac[5] |= 0xC0;
+  
+  NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM);
+  NimBLEDevice::setOwnAddr(mac);
+  Serial.printf("BLE spam MAC set to: %02X:%02X:%02X:%02X:%02X:%02X\n", 
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   
   if (!pBLEServer) {
     pBLEServer = NimBLEDevice::createServer();
@@ -942,9 +1012,9 @@ void openBLEMenu() {
 
 void openBLESpamMenu() {
   curScreen = SCR_BLE_SPAM_MENU;
-  static const char* spamItems[] = {"Apple", "Samsung", "Google", "Flipper", "All"};
+  static const char* spamItems[] = {"Apple", "Samsung", "Google", "Flipper", "BT Names", "All"};
   static const char* hint = "OK=start  BACK";
-  drawList("BLE Spam Type", spamItems, 5, bleSpamType, hint, 0);
+  drawList("BLE Spam Type", spamItems, 6, bleSpamType, hint, 0);
 }
 
 void openApMenu() {
