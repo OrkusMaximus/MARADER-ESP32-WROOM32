@@ -279,6 +279,60 @@ void loop() {
     case SCR_BLE_SPAM_MENU: handleBLESpamMenuNav(); break;
     case SCR_BLE_SPAM_RUN:  tickBLESpam(); break;
   }
+
+  // --- Serial CLI для отладки/автономного управления (только в debug-сборках) ---
+  #ifdef SERIAL_CLI
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    if (cmd.length() == 0) return;
+    
+    Serial.printf("[CLI] cmd=%s screen=%d\n", cmd.c_str(), curScreen);
+    
+    // dscan — начать deauth scan
+    if (cmd == "dscan") {
+      startDeauthScan();
+    }
+    // dstat <idx> — показать список станций для сети idx
+    else if (cmd.startsWith("dstat ")) {
+      int idx = cmd.substring(5).toInt();
+      if (idx >= 0 && idx < apCount) openStationList(idx);
+    }
+    // deauth <staIdx> — запустить deauth на станцию staIdx
+    else if (cmd.startsWith("deauth ")) {
+      int staIdx = cmd.substring(7).toInt();
+      startDeauthOnStation(staIdx);
+    }
+    // stop — остановить всё
+    else if (cmd == "stop") {
+      if (deauthRunning) stopDeauth();
+      if (bleSpamRunning) stopBLESpam();
+      if (apRunning) { WiFi.softAPdisconnect(true); apRunning = false; }
+      curScreen = SCR_MENU;
+      drawMenu();
+    }
+    // blepair — запустить GATT Pair spam (type 6)
+    else if (cmd == "blepair") {
+      startBLESpam(6);
+    }
+    // blesc — BLE scan
+    else if (cmd == "blescan") {
+      startBLEScan();
+    }
+    // status — показать текущее состояние
+    else if (cmd == "status") {
+      Serial.printf("screen=%d deauthRun=%d packets=%d err=%d\n", 
+                    curScreen, deauthRunning, deauthPacketCount, deauthLastErr);
+      Serial.printf("bleSpamRun=%d type=%d packets=%d connects=%d\n",
+                    bleSpamRunning, bleSpamType, bleSpamPacketCount, bleConnectCount);
+      Serial.printf("apCount=%d stationCount=%d\n", apCount, deauthStationCount);
+    }
+    else {
+      Serial.println("[CLI] unknown cmd. Available: dscan, dstat <idx>, deauth <idx>, stop, blepair, blesc, status");
+    }
+  }
+  #endif
+
   delay(10);
 }
 
