@@ -45,7 +45,7 @@
 #include <NimBLEDevice.h>
 #include "icons.h"
 
-#define FW_VERSION "1.9.9"
+#define FW_VERSION "2.0"
 
 // === Display ===
 TFT_eSPI tft = TFT_eSPI();
