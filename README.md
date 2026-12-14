@@ -1,4 +1,4 @@
-# MARADER-ESP32-WROOM32
+# MARADER-ESP32-WROOM32(В РАЗРАБОТКЕ)
 
 Прошивка для ESP32 с функцией марадёра
 
