@@ -43,6 +43,7 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <NimBLEDevice.h>
+#include "icons.h"
 
 #define FW_VERSION "1.9.9"
 
@@ -373,9 +374,33 @@ int carouselIdx(int idx, int count, int delta) {
 }
 
 // ============================ MAIN MENU ============================
+// Иконки 48x48 для главного меню (1 иконка + подпись снизу)
+static const uint8_t* const MENU_ICONS[] = {
+  icon_wifi, icon_beacon, icon_deauth, icon_ap,
+  icon_bluetooth, icon_rf, icon_rf, icon_rf
+};
+
 void drawMenu() {
-  static const char* hint = "OK=sel  BACK";
-  drawList("MARADER", MENU, MENU_COUNT, menuIdx, hint, calcScroll(menuIdx, MENU_COUNT, LIST_VISIBLE));
+  spr.fillSprite(TFT_BLACK);
+
+  // Иконка по центру: x=(160-48)/2=56, y=8
+  const int iconX = (160 - 48) / 2;
+  const int iconY = 8;
+  spr.drawBitmap(iconX, iconY, MENU_ICONS[menuIdx], 48, 48, TFT_WHITE);
+
+  // Подпись снизу: y=62, по центру
+  const char* label = MENU[menuIdx];
+  const int labelW = spr.textWidth(label, 2);
+  spr.setTextColor(TFT_CYAN, TFT_BLACK);
+  spr.drawString(label, (160 - labelW) / 2, 62, 2);
+
+  // Индикатор прокрутки: N/total
+  char info[12];
+  snprintf(info, sizeof info, "%d/%d", menuIdx + 1, MENU_COUNT);
+  spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  spr.drawString(info, 128, 2, 1);
+
+  spr.pushSprite(0, 0);
 }
 
 // Сброс состояния энкодера при смене экрана (иначе lastStep в обработчиках
