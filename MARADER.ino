@@ -362,6 +362,16 @@ int calcScroll(int hl, int count, int visible) {
   return off;
 }
 
+// === Карусельная навигация (wrap-around) ===
+// Возвращает idx в диапазоне [0, count-1] с зацикливанием
+int carouselIdx(int idx, int count, int delta) {
+  if (count <= 0) return 0;
+  int raw = idx + delta;
+  int wrapped = raw % count;
+  if (wrapped < 0) wrapped += count;
+  return wrapped;
+}
+
 // ============================ MAIN MENU ============================
 void drawMenu() {
   static const char* hint = "OK=sel  BACK";
@@ -392,7 +402,7 @@ void handleMenuNav() {
   if (encStep != lastMenuStep) {
     int delta = encStep - lastMenuStep;
     lastMenuStep = encStep;
-    menuIdx = constrain(menuIdx + delta, 0, MENU_COUNT - 1);
+    menuIdx = carouselIdx(menuIdx, MENU_COUNT, delta);
     drawMenu();
   }
 }
@@ -402,7 +412,7 @@ void handleBLEMenuNav() {
   if (encStep != lastBLEStep) {
     int delta = encStep - lastBLEStep;
     lastBLEStep = encStep;
-    bleMenuIdx = constrain(bleMenuIdx + delta, 0, 1);
+    bleMenuIdx = carouselIdx(bleMenuIdx, 2, delta);
 
     static const char* bleItems[] = {"BLE Scan", "BLE Spam"};
     static const char* hint = "OK=sel  BACK";
@@ -415,7 +425,7 @@ void handleBLESpamMenuNav() {
   if (encStep != lastBLESpamStep) {
     int delta = encStep - lastBLESpamStep;
     lastBLESpamStep = encStep;
-    bleSpamType = constrain(bleSpamType + delta, 0, 6);
+    bleSpamType = carouselIdx(bleSpamType, 7, delta);
 
     static const char* spamItems[] = {"Apple", "Samsung", "Google", "Flipper", "BT Names", "All", "GATT Pair"};
     static const char* hint = "OK=start  BACK";
@@ -624,7 +634,7 @@ void handleSubNav() {
     int delta = encStep - lastSubStep;
     lastSubStep = encStep;
     if (subCount > 0) {
-      subSel = constrain(subSel + delta, 0, subCount - 1);
+      subSel = carouselIdx(subSel, subCount, delta);
       drawSub();
     }
   }
@@ -800,7 +810,7 @@ void handleBLEScanNav() {
   if (encStep != lastBLEScanStep) {
     int delta = encStep - lastBLEScanStep;
     lastBLEScanStep = encStep;
-    bleSelectedDevice = constrain(bleSelectedDevice + delta, 0, bleDeviceCount - 1);
+    bleSelectedDevice = carouselIdx(bleSelectedDevice, bleDeviceCount, delta);
     drawBLEList();
   }
 }
@@ -1872,8 +1882,8 @@ void handleStationNav() {
   if (encStep != lastStationStep) {
     int delta = encStep - lastStationStep;
     lastStationStep = encStep;
-    // +1 для опции "Broadcast All" в конце списка
-    deauthSelectedStation = constrain(deauthSelectedStation + delta, 0, deauthStationCount);
+    // +1 для опции "Broadcast All" в конце списка (карусель по count+1)
+    deauthSelectedStation = carouselIdx(deauthSelectedStation, deauthStationCount + 1, delta);
     drawStationList();
   }
 }
@@ -2108,7 +2118,7 @@ void handleWifiNav() {
   if (encStep != lastWifiStep) {
     int delta = encStep - lastWifiStep;
     lastWifiStep = encStep;
-    wifiSelected = constrain(wifiSelected + delta, 0, apCount - 1);
+    wifiSelected = carouselIdx(wifiSelected, apCount, delta);
     drawWifiResults();
   }
 }
