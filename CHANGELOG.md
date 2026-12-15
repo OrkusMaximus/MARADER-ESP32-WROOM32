@@ -1,3 +1,22 @@
+# v2.0.3 (2026-12-15)
+
+Добавлено
+#EAPOL Sniff (активная фаза): список станций цели (sniff) → directed/broadcast deauth-бурст каждые 2 с, классификация msg1..4 в snifferCb; SCR_EAPOL_STATIONS
+#Probe Sniff: порт WIFI_SCAN_PROBE (реж. 1) — пассивный снаф probe request'ов (MAC + сохранённые сети устройств, дедуп по (MAC,SSID), LRU на 12 записей)
+#Packet Monitor: порт WIFI_PACKET_MONITOR (реж. 7) — поток всех кадров, счётчики MGMT/DATA/CTRL, RSSI, последний SA, канал крутится энкодером, режим HOP
+#Evil Portal: порт WIFI_SCAN_EVIL_PORTAL (реж. 30), упрощённый — AP + DNS capture + HTTP-страница; страница помечена [TEST LAB], данные вводит сам пользователь
+#Схема партиций huge_app (3MB app / без OTA): flash чипа 4MB подтверждён esptool flash_id; прошивка с --fqbn esp32:esp32:esp32:PartitionScheme=huge_app
+
+Изменено
+#EAPOL: двухфазный флоу (пассивный сбор станций в STA-промилиокуме → активная фаза в AP-режиме с TX на канале цели)
+#Главное меню WiFi: 5 → 8 пунктов (Probe Sniff, Pkt Monitor, Evil Portal)
+#tickEapol: период deauth-бурста 5 с → 2 с, broadcast теперь бьёт по всем сняфенным станциям, directed — по выбранной
+#FW_VERSION "2.0.3"
+
+Исправлено
+#КРИТИЧНО: EAPOL frames всегда = 0 — esp_wifi_set_channel() в чистом AP-режиме не применяется (документировано в esp_wifi.h), приём жил на канале 1, а DA-счётчик рос, т.к. TX пакетов считался всегда. Канал цели задаётся в ap_config.ap.channel до esp_wifi_start()
+#EAPOL: классификация handshake перенесена в snifferCb (фильтры станционного списка отбрасывали msg1/msg3 как кадры от AP)
+
 # v2.0.1 (2026-12-15)
 
 Добавлено
