@@ -56,13 +56,6 @@ TODO: Spectrum Analyzer, Play Freq, Record, Frequency Scanner.
 - **Клик (короткое нажатие)**: выбор / подтверждение
 - **Long-press 300 мс**: назад / отмена / остановка
 
-## Сборка и прошивка
-
-```bash
-cd /home/maxork/Arduino/MARADER
-arduino-cli compile --fqbn esp32:esp32:esp32 --config-file ~/.arduino15/arduino-cli.yaml --build-property "build.extra_flags=-Wl,--allow-multiple-definition" --output-dir build .
-arduino-cli upload --fqbn esp32:esp32:esp32 --config-file ~/.arduino15/arduino-cli.yaml --port /dev/ttyUSB0 --input-dir build
-```
 
 ## Зависимости
 
