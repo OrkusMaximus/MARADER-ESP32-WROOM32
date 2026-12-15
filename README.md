@@ -65,16 +65,6 @@ TODO: Spectrum Analyzer, Play Freq, Record, Frequency Scanner.
 - ESP32Encoder 6.0.0
 - SmartRC-CC1101-Driver-Lib (для RF)
 
-## Структура проекта
-
-```
-MARADER/
-├── MARADER.ino      # основной скетч
-├── CHANGELOG.md     # история версий
-├── .gitignore       # build/ исключения
-└── build/           # артефакты компиляции (не в git)
-```
-
 ## Версия
 
 **v1.9.9** (2026-12-14)
