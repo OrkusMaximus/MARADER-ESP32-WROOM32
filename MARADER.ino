@@ -1,8 +1,12 @@
 /*
- * MARADER v2.0.3 — Radio reconnaissance tool
+ * MARADER v2.0.4 — Radio reconnaissance tool
  *
  * Hardware: ESP32 WROOM32 + ST7735S 80x160 + EC11 encoder + CC1101 433MHz
  *
+* v2.0.4: Раздел Settings (4-й раздел меню): локализация EN/RU (транслит — GLCD
+  *     без кириллицы), Scan retries 1..5, Reset defaults — всё в NVS.
+  *     Фикс «Scan FAILED при том, что сети есть»: kickWifiScan() = scanDelete +
+  *     bleRelease (WiFi/BT делят одно радио) + ретраи на FAILED/таймаут
 * v2.0.3: EAPOL активный (2 фазы: sniff станций -> deauth-бурст, фикс канала AP),
   *     Probe Sniff, Packet Monitor, Evil Portal (test-lab), партиции huge_app (3MB app)
   *     (корень бага EAPOL: esp_wifi_set_channel() в AP-режиме не применяется —
@@ -72,9 +76,18 @@
 #include <NimBLEDevice.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <Preferences.h>
 #include "icons.h"
 
-#define FW_VERSION "2.0.3"
+#define FW_VERSION "2.0.4"
+
+// === Локализация EN/RU ===
+// Шрифт GLCD (font 1/2) НЕ содержит кириллицы — русские строки транслитом
+// латиницей. Ограничение шрифт-набора TFT_eSPI, не кода.
+int locLang = 0;            // 0=EN, 1=RU
+int scanRetries = 3;        // ретраи WiFi-скана (Settings, NVS)
+Preferences prefs;
+const char* L(const char* en, const char* ru) { return locLang ? ru : en; }
 
 // === Display ===
 TFT_eSPI tft = TFT_eSPI();
@@ -122,11 +135,18 @@ static const int LIST_TOP = 14, LIST_STEP = 11, LIST_VISIBLE = 5;
 static const int HINT_Y = 71;
 static const int AP_CAP = 20;   // ёмкость буферов WiFi-скана
 
-// === Main menu: 3 раздела (WiFi / Bluetooth / Antenna) ===
+// === Main menu: 4 раздела (WiFi / Bluetooth / Antenna / Settings) ===
 static const char* const MENU[] = {
   "WiFi",
   "Bluetooth",
-  "Antenna"
+  "Antenna",
+  "Settings"
+};
+static const char* const MENU_RU[] = {
+  "WiFi",
+  "Bluetooth",
+  "Antena",
+  "Nastroyki"
 };
 static const int MENU_COUNT = (int)(sizeof(MENU) / sizeof(MENU[0]));
 int menuIdx = 0;
@@ -194,7 +214,7 @@ enum Screen { SCR_MENU,
               SCR_BLE_MENU, SCR_BLE_SCAN, SCR_BLE_SPAM_MENU, SCR_BLE_SPAM_RUN,
               SCR_TODO, SCR_GENPASS, SCR_APINFO, SCR_SUB, SCR_EAPOL,
               SCR_EAPOL_STATIONS, SCR_PROBE_RUN,
-              SCR_PM_MENU, SCR_PM_RUN, SCR_EP_MENU, SCR_EP_RUN };
+              SCR_PM_MENU, SCR_PM_RUN, SCR_EP_MENU, SCR_EP_RUN, SCR_SETTINGS };
 Screen curScreen = SCR_MENU;
 
 // === Generic sub-level state ===
@@ -351,6 +371,21 @@ bool scanInProgress = false;
 uint32_t scanStart = 0;
 bool deauthScanMode = false;   // true если скан запущен из меню Deauth
 bool scanEmpty = false;        // пустой/ошибочный экран: OK = повторить скан
+int scanAttempt = 0;           // активная попытка скана (ретраи при FAILED)
+
+// Единый запуск асинхронного WiFi-скана с чисткой предыдущего handle.
+// ПРОВЕРЕНО: WiFi.scanNetworks() возвращает WIFI_SCAN_FAILED, если прошлый
+// async-скан не удалён (scanDelete) или радиоканал занят BLE-стеком
+// (коEXISTENCE ESP32: один радиомодуль на WiFi+BT). Отсюда «Scan FAILED
+// при том, что сети есть». Чистим handle и освобождаем BLE перед стартом.
+static bool kickWifiScan() {
+  WiFi.scanDelete();
+  if (bleInitialized) bleRelease();   // освобождаем радио (NimBLE ~30-50 КБ + коEXISTENCE)
+  applyWifiStorageOnce();
+  int16_t r = WiFi.scanNetworks(/*async=*/true, /*hidden=*/true,
+                                /*passive=*/false, /*max_ms_per_chan=*/120);
+  return r != WIFI_SCAN_FAILED;
+}
 
 // esp_wifi_set_storage требует ИНИЦИАЛИЗИРОВАННОГО драйвера: вызов в setup()
 // до первого WiFi.mode() возвращал ESP_ERR_WIFI_NOT_INIT — «фикс износа NVS»
@@ -366,6 +401,10 @@ static void applyWifiStorageOnce() {
 // ============================ SETUP ============================
 void setup() {
   delay(500);
+  // Настройки из NVS (Settings-раздел): язык и ретраи скана
+  prefs.begin("marader", false);
+  locLang = prefs.getInt("lang", 0);
+  scanRetries = constrain(prefs.getInt("retries", 3), 1, 5);
   tft.init();
   tft.setRotation(3);
   tft.fillScreen(TFT_BLACK);
@@ -467,6 +506,7 @@ void loop() {
     case SCR_PM_RUN:      tickPacketMonitor(d); break;
     case SCR_EP_MENU:     handleSubNav(d); break;
     case SCR_EP_RUN:      epTick(); break;
+    case SCR_SETTINGS:    handleSettingsNav(d); break;
   }
 
   vTaskDelay(1);  // отдать CPU idle-задаче (страховка от task WDT)
@@ -548,9 +588,9 @@ void fitText(char* s, size_t cap, int maxW, uint8_t font = 1) {
 }
 
 // ============================ MAIN MENU ============================
-// Иконки 48x48: 3 раздела главного меню
+// Иконки 48x48: разделы главного меню
 static const uint8_t* const MENU_ICONS[] = {
-  icon_wifi, icon_bluetooth, icon_rf
+  icon_wifi, icon_bluetooth, icon_rf, icon_settings
 };
 
 // === Подменю разделов (пункт + иконка 48x48) ===
@@ -589,7 +629,7 @@ void drawMenu() {
 
   // Подпись снизу: по центру; шрифт 2 только если влезает в 156px
   // (иначе (160-labelW)/2 уходит в минус и текст режется слева)
-  const char* label = MENU[menuIdx];
+  const char* label = locLang ? MENU_RU[menuIdx] : MENU[menuIdx];
   int font = (spr.textWidth(label, 2) <= 156) ? 2 : 1;
   int labelW = spr.textWidth(label, font);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
@@ -634,10 +674,97 @@ void handleBLESpamMenuNav(int d) {
   drawList("BLE Spam Type", spamItems, 7, bleSpamType, hint, calcScroll(bleSpamType, 7, LIST_VISIBLE));
 }
 
+// ============================ SETTINGS ============================
+// Раздел «Settings»: язык EN/RU и ретраи WiFi-скана. Значения живут в NVS
+// (namespace "marader") — выживают между перезагрузками. Смена языка
+// применяется мгновенно (все экраны перерисовываются).
+const char* SETTINGS_ITEMS[] = {"Language:", "Scan retries:", "Reset defaults"};
+int settingsSel = 0;
+
+const char* settingsValue(int idx) {
+  static char buf[24];
+  if (idx == 0) snprintf(buf, sizeof buf, "%s", locLang ? "RU" : "EN");
+  else if (idx == 1) snprintf(buf, sizeof buf, "%d", scanRetries);
+  else snprintf(buf, sizeof buf, "-> defaults");
+  return buf;
+}
+
+void openSettings() {
+  curScreen = SCR_SETTINGS;
+  curSubIdx = 3;
+  settingsSel = 0;
+  drawSettings();
+}
+
+void drawSettings() {
+  spr.fillSprite(TFT_BLACK);
+  spr.setTextColor(TFT_CYAN, TFT_BLACK);
+  spr.drawString(L("Settings", "Nastroyki"), 2, 2, 1);
+  for (int i = 0; i < 3; i++) {
+    int y = LIST_TOP + i * LIST_STEP;
+    if (i == settingsSel) {
+      spr.fillRect(0, y - 1, 158, LIST_STEP, TFT_WHITE);
+      spr.setTextColor(TFT_BLACK, TFT_WHITE);
+    } else {
+      spr.setTextColor(TFT_WHITE, TFT_BLACK);
+    }
+    char buf[40];
+    const char* lab = (i == 0) ? L("Language", "Yazyk")
+                  : (i == 1) ? L("Scan retries", "Povtory skana")
+                             : L("Reset defaults", "Sbrosov");
+    snprintf(buf, sizeof buf, "%s %s", lab, settingsValue(i));
+    spr.drawString(buf, 4, y, 1);
+  }
+  spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  spr.drawString(L("OK=change  BACK", "OK=menyat  BACK"), 4, HINT_Y, 1);
+  spr.pushSprite(0, 0);
+}
+
+void handleSettingsNav(int d) {
+  if (!d) return;
+  settingsSel = carouselIdx(settingsSel, 3, d);
+  drawSettings();
+}
+
+void settingsOk() {
+  if (settingsSel == 0) {
+    locLang = !locLang;
+    prefs.putInt("lang", locLang);
+  } else if (settingsSel == 1) {
+    scanRetries = scanRetries % 5 + 1;   // 1..5
+    prefs.putInt("retries", scanRetries);
+  } else {
+    locLang = 0;
+    scanRetries = 3;
+    prefs.putInt("lang", locLang);
+    prefs.putInt("retries", scanRetries);
+  }
+  drawSettings();
+}
+
+// Перевод подписей разделов (шрифт GLCD без кириллицы — транслит).
+const char* trLabel(const char* s) {
+  static const struct { const char* en; const char* ru; } T[] = {
+    {"WiFi Scan", "Skan WiFi"}, {"Beacon Spam", "Spam Beacon"},
+    {"Deauth", "Deauth"}, {"Create AP", "Sozdat AP"},
+    {"EAPOL Sniff", "EAPOL Snif"}, {"Probe Sniff", "Probe Snif"},
+    {"Pkt Monitor", "Monitor Pktov"}, {"Evil Portal", "Zahvat Portal"},
+    {"BLE Scan", "BLE Skan"}, {"BLE Spam", "BLE Spam"},
+    {"RF Spectrum", "RF Spektr"}, {"RF Play Freq", "RF Gener"},
+    {"RF Record", "RF Zapisi"},
+    {nullptr, nullptr}
+  };
+  if (!locLang) return s;
+  for (int i = 0; T[i].en; i++)
+    if (strcmp(s, T[i].en) == 0) return T[i].ru;
+  return s;
+}
+
 // ============================ SELECT / BACK ============================
 // Открыть подменю раздела i (карусель «иконка 48x48 + подпись»)
 void openSection(int i) {
   if (i < 0 || i >= MENU_COUNT) return;
+  if (i == 3) { openSettings(); return; }  // Settings — собственный экран, не SubMenu
   curSubIdx = i;
   curScreen = SCR_SUB;
   drawSection();
@@ -651,7 +778,7 @@ void drawSection() {
   const int iconX = (160 - 48) / 2;
   spr.drawBitmap(iconX, 8, it.icon, 48, 48, TFT_WHITE);
 
-  const char* label = it.label;
+  const char* label = trLabel(it.label);
   int font = (spr.textWidth(label, 2) <= 156) ? 2 : 1;
   int labelW = spr.textWidth(label, font);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
@@ -695,6 +822,8 @@ void onSelect() {
       } else if (curSubIdx == 1) {    // Bluetooth
         if (i == 0) startBLEScan();
         else openBLESpamMenu();
+      } else if (curSubIdx == 3) {    // Settings
+        openSettings();
       } else {                        // Antenna: TODO до прибытия железа 17.12
         showTodo();
       }
@@ -762,6 +891,9 @@ void onSelect() {
     case SCR_EP_MENU:
       if (subSel == 0) startEvilPortal();
       else if (subSel == 1) editApSSID();
+      break;
+    case SCR_SETTINGS:
+      settingsOk();
       break;
     case SCR_GENPASS:
       // OK = СОХРАНИТЬ кандидат (apPass уже кандидат — сохраняем как есть)
@@ -832,6 +964,12 @@ void onBack() {
   if (curScreen == SCR_EP_MENU) {
     curScreen = SCR_SUB;
     drawSection();
+    return;
+  }
+  // Settings → назад в главное меню (раздел открыт из MENU, не из SubMenu)
+  if (curScreen == SCR_SETTINGS) {
+    curScreen = SCR_MENU;
+    drawMenu();
     return;
   }
   // EAPOL-режим на экране списка: BACK полностью гасит режим
@@ -918,7 +1056,7 @@ void drawTodo() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString(MENU[menuIdx], 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.drawString("Coming soon...", 20, 35, 2);
+  spr.drawString(L("Coming soon...","Skoro..."), 20, 35, 2);
   spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
   spr.drawString("BACK", 60, HINT_Y, 1);
   spr.pushSprite(0, 0);
@@ -1200,16 +1338,16 @@ void drawBLEList() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
 
   if (bleScanActive) {
-    spr.drawString("BLE Scan...", 2, 2, 1);
+    spr.drawString(L("BLE Scan...","BLE Skan..."), 2, 2, 1);
     spr.setTextColor(TFT_WHITE, TFT_BLACK);
     snprintf(bleLine, sizeof bleLine, "Found: %d", bleSnapCount);
     spr.drawString(bleLine, 4, 20, 1);
   } else if (bleSnapCount == 0) {
-    spr.drawString("BLE Devices", 2, 2, 1);
+    spr.drawString(L("BLE Devices","BLE Ustroystva"), 2, 2, 1);
     spr.setTextColor(TFT_WHITE, TFT_BLACK);
-    spr.drawString("No devices found", 4, 20, 1);
+    spr.drawString(L("No devices found","Ustroystv net"), 4, 20, 1);
   } else {
-    spr.drawString("BLE Devices", 2, 2, 1);
+    spr.drawString(L("BLE Devices","BLE Ustroystva"), 2, 2, 1);
 
     int scroll = calcScroll(bleSelectedDevice, bleSnapCount, LIST_VISIBLE);
     for (int i = 0; i < LIST_VISIBLE; i++) {
@@ -1732,7 +1870,7 @@ void startBeaconSpam() {
 
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
-  spr.drawString("Beacon Spam", 2, 2, 1);
+  spr.drawString(L("Beacon Spam","Spam Beacon"), 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
   char ssidLine[40];
   snprintf(ssidLine, sizeof ssidLine, "SSID: %s", beaconSSID);
@@ -2234,7 +2372,7 @@ void startDeauthOnStation(int stationIdx) {
 
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
-  spr.drawString("Deauth Running", 2, 2, 1);
+  spr.drawString(L("Deauth Running","Deauth Idet"), 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
   spr.drawString("Target:", 4, 20, 1);
   char macStr[20];
@@ -2299,7 +2437,7 @@ void startDeauthBroadcast() {
 
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_RED, TFT_BLACK);
-  spr.drawString("BROADCAST DEAUTH", 2, 2, 1);
+  spr.drawString(L("BROADCAST DEAUTH","BROADCAST DEAUTH"), 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
   spr.drawString("All stations:", 4, 20, 1);
   char countStr[16];
@@ -2512,9 +2650,8 @@ void startWifiScanAsEapol() {
   stopAP();
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
-  applyWifiStorageOnce();
-  int16_t r = WiFi.scanNetworks(true, true, false, 120);
-  if (r == WIFI_SCAN_FAILED) {
+  scanAttempt = 0;
+  if (!kickWifiScan()) {
     scanInProgress = false;
     scanEmpty = true;
     eapolScanMode = false;
@@ -2528,7 +2665,7 @@ void startWifiScanAsEapol() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString("EAPOL: target", 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.drawString("Scanning...", 20, 35, 2);
+  spr.drawString(L("Scanning...","Skaniru..."), 20, 35, 2);
   spr.pushSprite(0, 0);
 }
 
@@ -2770,7 +2907,7 @@ void tickProbe() {
 void drawProbeScreen() {
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
-  spr.drawString("Probe Sniff", 2, 2, 1);
+  spr.drawString(L("Probe Sniff","Probe Snif"), 2, 2, 1);
 
   char line[40];
   snprintf(line, sizeof line, "Probes: %d  Net: %d", (int)probeCount, (int)probeBeacons);
@@ -2823,7 +2960,7 @@ void drawSubPM() {
   int scroll = calcScroll(subSel, subCount, LIST_VISIBLE);
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
-  spr.drawString("Packet Monitor", 2, 2, 1);
+  spr.drawString(L("Packet Monitor","Monitor Pktov"), 2, 2, 1);
   for (int i = 0; i < LIST_VISIBLE; i++) {
     int idx = scroll + i;
     if (idx >= subCount) break;
@@ -3068,13 +3205,11 @@ void startDeauthScan() {
   stopAP();  // AP гасим ЯВНО: смена режима иначе убивает точку молча
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
-  applyWifiStorageOnce();
   wifiSelected = 0;
+  scanAttempt = 0;
   // 120 мс/канал вместо дефолтных 300: круг 13 каналов быстрее ~в 2.5 раза.
   // passive=false сознательно: прибор активный, скрытые SSID должны видеться.
-  int16_t r = WiFi.scanNetworks(/*async=*/true, /*hidden=*/true,
-                                /*passive=*/false, /*max_ms_per_chan=*/120);
-  if (r == WIFI_SCAN_FAILED) {
+  if (!kickWifiScan()) {
     scanInProgress = false;
     scanEmpty = true;
     logErr(-1, "scan start");
@@ -3087,7 +3222,7 @@ void startDeauthScan() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString("Deauth: target", 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.drawString("Scanning...", 20, 35, 2);
+  spr.drawString(L("Scanning...","Skaniru..."), 20, 35, 2);
   spr.pushSprite(0, 0);
 
   curScreen = SCR_DEAUTH_SCAN;  // ставим ПОСЛЕ запуска скана
@@ -3107,10 +3242,8 @@ void startWifiScan() {
   stopAP();
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
-  applyWifiStorageOnce();
-  int16_t r = WiFi.scanNetworks(/*async=*/true, /*hidden=*/true,
-                                /*passive=*/false, /*max_ms_per_chan=*/120);
-  if (r == WIFI_SCAN_FAILED) {
+  scanAttempt = 0;
+  if (!kickWifiScan()) {
     scanInProgress = false;
     scanEmpty = true;
     logErr(-1, "scan start");
@@ -3122,7 +3255,7 @@ void startWifiScan() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString("WiFi Scan", 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.drawString("Scanning...", 20, 35, 2);
+  spr.drawString(L("Scanning...","Skaniru..."), 20, 35, 2);
   spr.pushSprite(0, 0);
 }
 
@@ -3140,6 +3273,12 @@ void handleWifiScan() {
   if (n == WIFI_SCAN_RUNNING) {
     if ((uint32_t)(millis() - scanStart) > 15000) {
       WiFi.scanDelete();
+      // Таймаут — та же причина, что и FAILED: чистим и ретраим
+      if (scanAttempt + 1 < scanRetries && kickWifiScan()) {
+        scanAttempt++;
+        scanStart = millis();
+        return;
+      }
       scanInProgress = false;
       scanEmpty = true;
       showScanTimeout();
@@ -3147,6 +3286,18 @@ void handleWifiScan() {
     return;
   }
   if (n == WIFI_SCAN_FAILED) {
+    // Ретрай: FAILED чаще всего «грязный handle»/радио после BLE, а не «нет сетей».
+    if (scanAttempt + 1 < scanRetries && kickWifiScan()) {
+      scanAttempt++;
+      scanStart = millis();
+      char line[24];
+      snprintf(line, sizeof line, L("Retry %d", "Povtor %d"), scanAttempt + 1);
+      spr.fillSprite(TFT_BLACK);
+      spr.setTextColor(TFT_YELLOW, TFT_BLACK);
+      spr.drawString(line, 40, 35, 2);
+      spr.pushSprite(0, 0);
+      return;
+    }
     scanInProgress = false;
     scanEmpty = true;
     logErr(-1, "scanComplete");
@@ -3172,7 +3323,7 @@ void handleWifiScan() {
 void drawWifiResults() {
   spr.fillSprite(TFT_BLACK);
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
-  spr.drawString(eapolScanMode ? "EAPOL: target" : (deauthScanMode ? "Deauth: target" : "WiFi Networks"), 2, 2, 1);
+  spr.drawString(eapolScanMode ? L("EAPOL: target","EAPOL: cel") : (deauthScanMode ? L("Deauth: target","Deauth: cel") : L("WiFi Networks","Seti WiFi")), 2, 2, 1);
 
   if (apCount == 0) { showNoNetworks(); return; }
 
@@ -3250,9 +3401,9 @@ void showNoNetworks() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString(deauthScanMode ? "Deauth: target" : "WiFi Scan", 2, 2, 1);
   spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.drawString("No networks", 30, 35, 2);
+  spr.drawString(L("No networks","Net setey"), 30, 35, 2);
   spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  spr.drawString("OK=retry BACK", 40, 60, 1);
+  spr.drawString(L("OK=retry BACK","OK=povtor BACK"), 40, 60, 1);
   spr.pushSprite(0, 0);
 }
 
@@ -3261,9 +3412,9 @@ void showScanFailed() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString("Scan", 2, 2, 1);
   spr.setTextColor(TFT_RED, TFT_BLACK);
-  spr.drawString("Scan FAILED", 20, 35, 2);
+  spr.drawString(L("Scan FAILED","SKAN FAIL"), 20, 35, 2);
   spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  spr.drawString("OK=retry BACK", 40, 60, 1);
+  spr.drawString(L("OK=retry BACK","OK=povtor BACK"), 40, 60, 1);
   spr.pushSprite(0, 0);
 }
 
@@ -3272,8 +3423,8 @@ void showScanTimeout() {
   spr.setTextColor(TFT_CYAN, TFT_BLACK);
   spr.drawString("Scan", 2, 2, 1);
   spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.drawString("Timeout", 30, 35, 2);
+  spr.drawString(L("Timeout","Taymaut"), 30, 35, 2);
   spr.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  spr.drawString("OK=retry BACK", 40, 60, 1);
+  spr.drawString(L("OK=retry BACK","OK=povtor BACK"), 40, 60, 1);
   spr.pushSprite(0, 0);
 }
