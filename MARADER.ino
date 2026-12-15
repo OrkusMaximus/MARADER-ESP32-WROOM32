@@ -82,12 +82,12 @@ ESP32Encoder encoder;
 static int64_t encLastDetent = 0;   // база дельты: считаем ОДИН раз за loop
 
 // === Button ===
-// 30-мс антидребезг, long-press 300 мс (решение владельца 2026-12-15), клик
+// 30-мс антидребезг, long-press 400 мс (решение владельца 2026-12-15), клик
 // по отпусканию (сравнение времени только через uint32_t-разности —
 // безопасно при переполнении millis())
 static bool btnStable = HIGH, btnLastRead = HIGH, btnLongFired = false;
 static uint32_t btnLastChange = 0, btnDownAt = 0;
-#define BTN_LONG_PRESS_MS 300
+#define BTN_LONG_PRESS_MS 400
 #define BTN_DEBOUNCE_MS 30
 
 // === Журнал ошибок (кольцевой, 8 записей) + опциональный Serial-лог ===
